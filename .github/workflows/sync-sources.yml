@@ -1,0 +1,82 @@
+name: Sincronizar Fontes DanGames
+
+on:
+  schedule:
+    - cron: '0 */6 * * *' # Roda automaticamente a cada 6 horas
+  workflow_dispatch:      # Permite clicar em "Run workflow" manualmente
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Playwright (Chromium real para passar pelo Cloudflare)
+        run: |
+          npm init -y
+          npm install playwright
+          npx playwright install chromium
+
+      - name: Baixar e salvar JSONs atualizados
+        env:
+          SUPABASE_URL: https://tikhttkygtzucfiybhoc.supabase.co
+          SUPABASE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRpa2h0dGt5Z3R6dWNmaXliaG9jIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxMzg2MDksImV4cCI6MjExMTcxNDYwOX0.xzvaLHEnSGW3O7mF_aVR71pqT2Y9Tv4ASk8TvaskgBA
+        run: |
+          node -e '
+          const fs = require("fs");
+          const { chromium } = require("playwright");
+
+          (async () => {
+            fs.mkdirSync("sources", { recursive: true });
+            const res = await fetch(`${process.env.SUPABASE_URL}/rest/v1/fontes_json?ativa=eq.true`, {
+              headers: { apikey: process.env.SUPABASE_KEY, Authorization: `Bearer ${process.env.SUPABASE_KEY}` }
+            });
+            const fontes = await res.json();
+            const browser = await chromium.launch({ headless: true });
+            const page = await browser.newPage();
+
+            for (const f of fontes) {
+              try {
+                await page.goto(f.url, { waitUntil: "networkidle", timeout: 45000 });
+                await page.waitForTimeout(5000);
+                const texto = await page.evaluate(() => document.body.innerText);
+                const json = JSON.parse(texto);
+                const slug = f.nome.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+                const filePath = `sources/${slug}.json`;
+                fs.writeFileSync(filePath, JSON.stringify(json));
+
+                const total = Array.isArray(json.downloads) ? json.downloads.length : 0;
+                const mirrorUrl = `https://raw.githubusercontent.com/${process.env.GITHUB_REPOSITORY}/main/${filePath}`;
+
+                await fetch(`${process.env.SUPABASE_URL}/rest/v1/fontes_json?id=eq.${f.id}`, {
+                  method: "PATCH",
+                  headers: {
+                    apikey: process.env.SUPABASE_KEY,
+                    Authorization: `Bearer ${process.env.SUPABASE_KEY}`,
+                    "Content-Type": "application/json"
+                  },
+                  body: JSON.stringify({
+                    url_mirror: mirrorUrl,
+                    ultima_atualizacao: new Date().toISOString(),
+                    total_jogos: total,
+                    status_sync: "Atualizado"
+                  })
+                });
+                console.log(`OK: ${f.nome} (${total} jogos)`);
+              } catch (e) {
+                console.error(`Falha em ${f.nome}:`, e.message);
+              }
+            }
+            await browser.close();
+          })();
+          '
+
+      - name: Commit e Push dos JSONs atualizados
+        run: |
+          git config user.name "DanGames Bot"
+          git config user.email "bot@dangames.local"
+          git add sources/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: atualizar fontes JSON" && git push)
