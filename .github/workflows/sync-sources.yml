@@ -2,8 +2,8 @@ name: Sincronizar Fontes DanGames
 
 on:
   schedule:
-    - cron: '0 */6 * * *' # Roda automaticamente a cada 6 horas
-  workflow_dispatch:      # Permite clicar em "Run workflow" manualmente
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar Playwright (Chromium real para passar pelo Cloudflare)
+      - name: Instalar Playwright
         run: |
           npm init -y
           npm install playwright
@@ -35,15 +35,30 @@ jobs:
               headers: { apikey: process.env.SUPABASE_KEY, Authorization: `Bearer ${process.env.SUPABASE_KEY}` }
             });
             const fontes = await res.json();
-            const browser = await chromium.launch({ headless: true });
-            const page = await browser.newPage();
+
+            const browser = await chromium.launch({
+              headless: true,
+              args: ["--disable-blink-features=AutomationControlled"]
+            });
+            const context = await browser.newContext({
+              userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            });
+            const page = await context.newPage();
 
             for (const f of fontes) {
               try {
-                await page.goto(f.url, { waitUntil: "networkidle", timeout: 45000 });
-                await page.waitForTimeout(5000);
-                const texto = await page.evaluate(() => document.body.innerText);
-                const json = JSON.parse(texto);
+                await page.goto(f.url, { waitUntil: "domcontentloaded", timeout: 30000 });
+                let json = null;
+                for (let i = 0; i < 15; i++) {
+                  const texto = await page.evaluate(() => document.body ? document.body.innerText.trim() : "");
+                  if (texto.startsWith("{") || texto.startsWith("[")) {
+                    json = JSON.parse(texto);
+                    break;
+                  }
+                  await page.waitForTimeout(2000);
+                }
+                if (!json) throw new Error("Bloqueio Cloudflare Turnstile exigiu clique humano");
+
                 const slug = f.nome.toLowerCase().replace(/[^a-z0-9]+/g, "-");
                 const filePath = `sources/${slug}.json`;
                 fs.writeFileSync(filePath, JSON.stringify(json));
